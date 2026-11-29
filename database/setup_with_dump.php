@@ -3,14 +3,21 @@
 require_once __DIR__ . '/../app/config/config.php';
 require_once __DIR__ . '/../app/config/database.php';
 
+$isDirectCli = (php_sapi_name() === 'cli' && isset($argv[0]) && basename($argv[0]) === 'setup_with_dump.php');
+$logOut = function (string $msg) use ($isDirectCli) {
+    if ($isDirectCli) {
+        echo $msg;
+    }
+};
+
 $db = Database::getConnection();
 $driver = Database::getActiveDriver();
-echo "Using driver: " . strtoupper($driver) . "\n";
+$logOut("Using driver: " . strtoupper($driver) . "\n");
 
 // 1. Buat Tabel-tabel Master sesuai format aplikasi kasir & Tabel SPK
 if ($driver === 'sqlite') {
-    // Drop all to re-create clean schema matching cashier dump
     $db->exec("
+        PRAGMA foreign_keys = OFF;
         DROP TABLE IF EXISTS analysis_results;
         DROP TABLE IF EXISTS analysis_matrices;
         DROP TABLE IF EXISTS analysis_scores;
@@ -182,10 +189,25 @@ if ($driver === 'sqlite') {
             status_dominasi TEXT DEFAULT NULL,
             alasan_rekomendasi TEXT DEFAULT NULL
         );
+        PRAGMA foreign_keys = ON;
     ");
+} else {
+    // MySQL: buat skema tabel dari database/schema.sql
+    $schemaFile = __DIR__ . '/schema.sql';
+    if (file_exists($schemaFile)) {
+        $db->exec("SET FOREIGN_KEY_CHECKS = 0;");
+        $schemaSql = file_get_contents($schemaFile);
+        $queries = array_filter(array_map('trim', explode(';', $schemaSql)));
+        foreach ($queries as $q) {
+            if (!empty($q)) {
+                $db->exec($q);
+            }
+        }
+        $db->exec("SET FOREIGN_KEY_CHECKS = 1;");
+    }
 }
 
-echo "Tables created. Importing cashier dump...\n";
+$logOut("Tables created. Importing cashier dump...\n");
 
 // 2. Baca file SQL kasir dan eksekusi INSERT untuk tabel-tabel terkait
 $sqlFile = __DIR__ . '/matcha_kocok_cashier.sql';
@@ -200,86 +222,169 @@ $tables = [
     'transaction_details'
 ];
 
+if ($driver === 'mysql') {
+    $db->exec("SET FOREIGN_KEY_CHECKS = 0;");
+}
+
 $db->beginTransaction();
-foreach ($tables as $t) {
-    echo "Processing $t ... ";
-    $pattern = '/INSERT INTO `' . $t . '`\s*\((.*?)\)\s*VALUES\s*(.*?);/s';
-    if (preg_match_all($pattern, $content, $matches, PREG_SET_ORDER)) {
-        foreach ($matches as $m) {
-            $cols = $m[1];
-            $vals = $m[2];
-            $db->exec("INSERT INTO `$t` ($cols) VALUES $vals;");
+try {
+    if ($driver === 'mysql') {
+        foreach (array_reverse($tables) as $t) {
+            $db->exec("DELETE FROM `$t`;");
         }
-        echo "Done.\n";
-    } else {
-        echo "No insert statements found.\n";
+    }
+
+    foreach ($tables as $t) {
+        $logOut("Processing $t ... ");
+        $pattern = '/INSERT INTO `' . $t . '`\s*\((.*?)\)\s*VALUES\s*(.*?);/s';
+        if (preg_match_all($pattern, $content, $matches, PREG_SET_ORDER)) {
+            foreach ($matches as $m) {
+                $cols = $m[1];
+                $vals = $m[2];
+                $db->exec("INSERT INTO `$t` ($cols) VALUES $vals;");
+            }
+            $logOut("Done.\n");
+        } else {
+            $logOut("No insert statements found.\n");
+        }
+    }
+
+    // 3. Masukkan Akun SPK (Pemilik & Admin) jika belum ada
+    $userCount = (int)$db->query("SELECT COUNT(*) FROM users")->fetchColumn();
+    if ($userCount === 0) {
+        $passPemilik = password_hash('pemilik123', PASSWORD_BCRYPT);
+        $passAdmin   = password_hash('admin123', PASSWORD_BCRYPT);
+
+        $stmtUser = $db->prepare("INSERT INTO users (username, password_hash, nama, peran, aktif) VALUES (?, ?, ?, ?, 1)");
+        $stmtUser->execute(['pemilik', $passPemilik, 'Ardi Rihwaldi (Pemilik)', 'pemilik']);
+        $stmtUser->execute(['admin', $passAdmin, 'Admin Matcha Cidahu', 'admin']);
+    }
+
+    // 4. Masukkan 7 Kriteria ELECTRE jika belum ada
+    $critCount = (int)$db->query("SELECT COUNT(*) FROM criteria")->fetchColumn();
+    if ($critCount === 0) {
+        $db->exec("INSERT INTO criteria (id, kode, nama, tipe, bobot, keterangan, urutan) VALUES 
+            (1, 'C1', 'Margin Keuntungan Paket', 'benefit', 0.2500, 'Harga promosi dikurangi HPP paket (HPP dari resep dikali harga bahan)', 1),
+            (2, 'C2', 'Frekuensi Dibeli Bersamaan', 'benefit', 0.2000, 'Jumlah transaksi yang memuat semua menu penyusun paket pada periode analisis', 2),
+            (3, 'C3', 'Volume Penjualan Menu', 'benefit', 0.1500, 'Total qty terjual seluruh menu penyusun pada periode analisis', 3),
+            (4, 'C4', 'Ketersediaan Stok Bahan Baku', 'benefit', 0.1000, 'Jumlah paket yang dapat dibuat dari stok = min(stok bahan / kebutuhan bahan)', 4),
+            (5, 'C5', 'Harga Bundling Promosi', 'cost', 0.1000, 'Harga promosi paket yang ditawarkan ke konsumen', 5),
+            (6, 'C6', 'Tren Penjualan Menu', 'benefit', 0.1000, 'Persentase perubahan qty penjualan paruh akhir dibanding paruh awal', 6),
+            (7, 'C7', 'Kompleksitas Produksi', 'cost', 0.1000, 'Jumlah jenis bahan baku unik pada gabungan resep paket', 7)
+        ");
+    }
+
+    // 5. Masukkan 10 Kandidat Paket Promosi jika belum ada
+    $bundleCount = (int)$db->query("SELECT COUNT(*) FROM bundles")->fetchColumn();
+    if ($bundleCount === 0) {
+        $bundles = [
+            ['P01', 'Paket Original + Latte', 22000, 2000, 20000, 11220, 8780, [1, 2]],
+            ['P02', 'Paket Original + Caramel', 23000, 2000, 21000, 12270, 8730, [1, 4]],
+            ['P03', 'Paket Latte + Caramel', 25000, 2000, 23000, 12870, 10130, [2, 4]],
+            ['P04', 'Paket Original + Sea Salt', 25000, 2000, 23000, 12720, 10280, [1, 5]],
+            ['P05', 'Paket Original + Blueberry', 23000, 2000, 21000, 12420, 8580, [1, 3]],
+            ['P06', 'Paket Latte + Sea Salt', 27000, 2000, 25000, 13320, 11680, [2, 5]],
+            ['P07', 'Paket Latte + Blueberry', 25000, 2000, 23000, 13020, 9980, [2, 3]],
+            ['P08', 'Paket Blueberry + Caramel', 26000, 2000, 24000, 14070, 9930, [3, 4]],
+            ['P09', 'Paket Caramel + Sea Salt', 28000, 2000, 26000, 14370, 11630, [4, 5]],
+            ['P10', 'Paket Blueberry + Sea Salt', 28000, 2000, 26000, 14520, 11480, [3, 5]],
+        ];
+
+        $stmtBundle = $db->prepare("INSERT INTO bundles (id, kode_paket, nama_paket, diskon_tipe, diskon_nilai, harga_normal, harga_promosi, hpp_total, margin_awal, ikut_analisis) VALUES (?, ?, ?, 'nominal', ?, ?, ?, ?, ?, 1)");
+        $stmtBItem  = $db->prepare("INSERT INTO bundle_items (bundle_id, product_id, qty) VALUES (?, ?, 1)");
+
+        $bId = 1;
+        foreach ($bundles as $b) {
+            $stmtBundle->execute([$bId, $b[0], $b[1], $b[3], $b[2], $b[4], $b[5], $b[6]]);
+            foreach ($b[7] as $pId) {
+                $stmtBItem->execute([$bId, $pId]);
+            }
+            $bId++;
+        }
+    }
+
+    // 6. Set HPP manual untuk topping sesuai Catatan PRD Bagian 6 Catatan #1
+    $db->exec("UPDATE products SET hpp_manual = 1000 WHERE product_id IN (6, 7, 8);");
+
+    $db->commit();
+} catch (Exception $e) {
+    if ($db->inTransaction()) {
+        $db->rollBack();
+    }
+    throw $e;
+}
+
+if ($driver === 'mysql') {
+    $db->exec("SET FOREIGN_KEY_CHECKS = 1;");
+}
+
+// 7. Hitung & Simpan Hasil Analisis Awal ELECTRE jika belum ada
+$runCount = (int)$db->query("SELECT COUNT(*) FROM analysis_runs")->fetchColumn();
+if ($runCount === 0) {
+    require_once __DIR__ . '/../app/services/MatrixCalculator.php';
+    require_once __DIR__ . '/../app/services/ElectreService.php';
+
+    $calc = new MatrixCalculator($db);
+    $data = $calc->buildDecisionMatrix('2026-02-10', '2026-07-09');
+
+    if (!empty($data['alternatives']) && !empty($data['criteria'])) {
+        $electre = new ElectreService();
+        $result = $electre->calculate($data['alternatives'], $data['criteria'], $data['matrix_x']);
+
+        $stmtRun = $db->prepare("
+            INSERT INTO analysis_runs (nama_analisis, tanggal_analisis, periode_awal, periode_akhir, threshold_c, threshold_d, user_id, catatan)
+            VALUES (?, '2026-07-10 10:00:00', '2026-02-10', '2026-07-09', ?, ?, 1, 'Analisis Awal Pemilihan Paket Bundling Sesuai PRD')
+        ");
+        $stmtRun->execute([
+            'Analisis Bundling Semester 1 2026',
+            $result['threshold_c'],
+            $result['threshold_d']
+        ]);
+        $runId = (int)$db->lastInsertId();
+
+        $stmtScore = $db->prepare("
+            INSERT INTO analysis_scores (run_id, bundle_id, criterion_id, nilai_awal, nilai_manual, nilai_final, catatan_koreksi)
+            VALUES (?, ?, ?, ?, NULL, ?, NULL)
+        ");
+        foreach ($data['alternatives'] as $bId => $alt) {
+            foreach ($data['criteria'] as $cCode => $crit) {
+                $val = (float)$data['matrix_x'][$bId][$cCode];
+                $stmtScore->execute([$runId, $bId, $crit['id'], $val, $val]);
+            }
+        }
+
+        $matricesToSave = [
+            'X' => $result['matrix_x'],
+            'R' => $result['matrix_r'],
+            'V' => $result['matrix_v'],
+            'C' => $result['matrix_c'],
+            'D' => $result['matrix_d'],
+            'F' => $result['matrix_f'],
+            'G' => $result['matrix_g'],
+            'E' => $result['matrix_e'],
+        ];
+        $stmtMat = $db->prepare("INSERT INTO analysis_matrices (run_id, matrix_type, matrix_json) VALUES (?, ?, ?)");
+        foreach ($matricesToSave as $type => $mat) {
+            $stmtMat->execute([$runId, $type, json_encode($mat)]);
+        }
+
+        $stmtRes = $db->prepare("
+            INSERT INTO analysis_results (run_id, bundle_id, outranking_count, dominated_count, net_score, peringkat, status_dominasi, alasan_rekomendasi)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ");
+        foreach ($result['scores'] as $sc) {
+            $stmtRes->execute([
+                $runId,
+                $sc['bundle_id'],
+                $sc['outranking_count'],
+                $sc['dominated_count'],
+                $sc['net_score'],
+                $sc['rank'],
+                $sc['status_dominasi'],
+                $sc['alasan']
+            ]);
+        }
     }
 }
 
-// 3. Masukkan Akun SPK (Pemilik & Admin)
-$passPemilik = password_hash('pemilik123', PASSWORD_BCRYPT);
-$passAdmin   = password_hash('admin123', PASSWORD_BCRYPT);
-
-$stmtUser = $db->prepare("INSERT INTO users (username, password_hash, nama, peran, aktif) VALUES (?, ?, ?, ?, 1)");
-$stmtUser->execute(['pemilik', $passPemilik, 'Ardi Rihwaldi (Pemilik)', 'pemilik']);
-$stmtUser->execute(['admin', $passAdmin, 'Admin Matcha Cidahu', 'admin']);
-
-// 4. Masukkan 7 Kriteria ELECTRE
-$db->exec("INSERT INTO criteria (id, kode, nama, tipe, bobot, keterangan, urutan) VALUES 
-    (1, 'C1', 'Margin Keuntungan Paket', 'benefit', 0.2500, 'Harga promosi dikurangi HPP paket (HPP dari resep dikali harga bahan)', 1),
-    (2, 'C2', 'Frekuensi Dibeli Bersamaan', 'benefit', 0.2000, 'Jumlah transaksi yang memuat semua menu penyusun paket pada periode analisis', 2),
-    (3, 'C3', 'Volume Penjualan Menu', 'benefit', 0.1500, 'Total qty terjual seluruh menu penyusun pada periode analisis', 3),
-    (4, 'C4', 'Ketersediaan Stok Bahan Baku', 'benefit', 0.1000, 'Jumlah paket yang dapat dibuat dari stok = min(stok bahan / kebutuhan bahan)', 4),
-    (5, 'C5', 'Harga Bundling Promosi', 'cost', 0.1000, 'Harga promosi paket yang ditawarkan ke konsumen', 5),
-    (6, 'C6', 'Tren Penjualan Menu', 'benefit', 0.1000, 'Persentase perubahan qty penjualan paruh akhir dibanding paruh awal', 6),
-    (7, 'C7', 'Kompleksitas Produksi', 'cost', 0.1000, 'Jumlah jenis bahan baku unik pada gabungan resep paket', 7)
-");
-
-// 5. Masukkan 10 Kandidat Paket Promosi (Lampiran A PRD)
-// Mapping produk dari dump:
-// 1 = Original Matcha (10.000)
-// 2 = Matcha Latte (12.000)
-// 3 = Blueberry Matcha (13.000)
-// 4 = Caramel Matcha (13.000)
-// 5 = Sea Salt Matcha (15.000)
-
-$bundles = [
-    // [kode, nama, normal, diskon, promo, hpp, margin, [item_product_ids]]
-    ['P01', 'Paket Original + Latte', 22000, 2000, 20000, 11220, 8780, [1, 2]],
-    ['P02', 'Paket Original + Caramel', 23000, 2000, 21000, 12270, 8730, [1, 4]],
-    ['P03', 'Paket Latte + Caramel', 25000, 2000, 23000, 12870, 10130, [2, 4]],
-    ['P04', 'Paket Original + Sea Salt', 25000, 2000, 23000, 12720, 10280, [1, 5]],
-    ['P05', 'Paket Original + Blueberry', 23000, 2000, 21000, 12420, 8580, [1, 3]],
-    ['P06', 'Paket Latte + Sea Salt', 27000, 2000, 25000, 13320, 11680, [2, 5]],
-    ['P07', 'Paket Latte + Blueberry', 25000, 2000, 23000, 13020, 9980, [2, 3]],
-    ['P08', 'Paket Blueberry + Caramel', 26000, 2000, 24000, 14070, 9930, [3, 4]],
-    ['P09', 'Paket Caramel + Sea Salt', 28000, 2000, 26000, 14370, 11630, [4, 5]],
-    ['P10', 'Paket Blueberry + Sea Salt', 28000, 2000, 26000, 14520, 11480, [3, 5]],
-];
-
-$stmtBundle = $db->prepare("INSERT INTO bundles (id, kode_paket, nama_paket, diskon_tipe, diskon_nilai, harga_normal, harga_promosi, hpp_total, margin_awal, ikut_analisis) VALUES (?, ?, ?, 'nominal', ?, ?, ?, ?, ?, 1)");
-$stmtBItem  = $db->prepare("INSERT INTO bundle_items (bundle_id, product_id, qty) VALUES (?, ?, 1)");
-
-$bId = 1;
-foreach ($bundles as $b) {
-    $stmtBundle->execute([$bId, $b[0], $b[1], $b[3], $b[2], $b[4], $b[5], $b[6]]);
-    foreach ($b[7] as $pId) {
-        $stmtBItem->execute([$bId, $pId]);
-    }
-    $bId++;
-}
-
-// 6. Set HPP manual untuk topping sesuai Catatan PRD Bagian 6 Catatan #1
-$db->exec("UPDATE products SET hpp_manual = 1000 WHERE product_id IN (6, 7, 8);");
-
-$db->commit();
-
-echo "\nVerification of imported real data:\n";
-echo "Total Products: " . $db->query("SELECT COUNT(*) FROM products")->fetchColumn() . "\n";
-echo "Total Raw Materials: " . $db->query("SELECT COUNT(*) FROM raw_materials")->fetchColumn() . "\n";
-echo "Total Recipes: " . $db->query("SELECT COUNT(*) FROM recipes")->fetchColumn() . "\n";
-echo "Total Transactions: " . $db->query("SELECT COUNT(*) FROM transactions")->fetchColumn() . "\n";
-echo "Total Transaction Details: " . $db->query("SELECT COUNT(*) FROM transaction_details")->fetchColumn() . "\n";
-echo "Total Bundles: " . $db->query("SELECT COUNT(*) FROM bundles")->fetchColumn() . "\n";
-echo "\nImport completed successfully!\n";
-
+$logOut("\nImport & initial ELECTRE calculation completed successfully!\n");

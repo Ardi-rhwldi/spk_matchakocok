@@ -1,22 +1,31 @@
 <?php
 // app/config/config.php
 
+// Muat konfigurasi lokal/hosting jika tersedia (tidak di-commit ke Git)
+$localConfigFile = __DIR__ . '/config.local.php';
+if (file_exists($localConfigFile)) {
+    require_once $localConfigFile;
+}
+
 if (php_sapi_name() !== 'cli') {
     if (session_status() === PHP_SESSION_NONE) {
         $sessDir = __DIR__ . '/../../sessions';
         if (!is_dir($sessDir)) {
             @mkdir($sessDir, 0777, true);
         }
-        if (is_writable($sessDir)) {
-            session_save_path($sessDir);
+        if (is_dir($sessDir) && is_writable($sessDir)) {
+            @session_save_path($sessDir);
         }
 
         // Sesi berakhir otomatis setelah tidak aktif (default 120 menit) - FR-1.3
         $sessionLifetime = 7200; // 120 menit
-        ini_set('session.gc_maxlifetime', $sessionLifetime);
+        @ini_set('session.gc_maxlifetime', (string)$sessionLifetime);
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+            || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
         session_set_cookie_params([
             'lifetime' => $sessionLifetime,
             'path' => '/',
+            'secure' => $isHttps,
             'httponly' => true,
             'samesite' => 'Lax'
         ]);
@@ -39,36 +48,58 @@ if (php_sapi_name() !== 'cli') {
 }
 
 // Pengaturan Konfigurasi Aplikasi
-define('APP_NAME', 'SPK Bundling Matcha Kocok');
-define('APP_VERSION', '1.0.0');
-define('APP_INSTITUTION', 'STIKOM El Rahma');
-define('APP_STUDY_PROGRAM', 'Informatika');
-define('APP_AUTHOR', 'Ardi Rihwaldi (NIM 2411070009)');
-define('APP_OBJECT', 'Matcha Kocok Cidahu, Kab. Sukabumi');
-// Deteksi BASE_URL secara dinamis (mendukung Apache XAMPP maupun PHP Built-in Server)
-if (!defined('BASE_URL')) {
-    $reqUri = $_SERVER['REQUEST_URI'] ?? '';
-    $scriptName = str_replace('\\', '/', $_SERVER['SCRIPT_NAME'] ?? '');
-    $scriptDir = dirname($scriptName);
+if (!defined('APP_NAME')) define('APP_NAME', 'SPK Bundling Matcha Kocok');
+if (!defined('APP_VERSION')) define('APP_VERSION', '1.0.0');
+if (!defined('APP_INSTITUTION')) define('APP_INSTITUTION', 'STIKOM El Rahma');
+if (!defined('APP_STUDY_PROGRAM')) define('APP_STUDY_PROGRAM', 'Informatika');
+if (!defined('APP_AUTHOR')) define('APP_AUTHOR', 'Ardi Rihwaldi (NIM 2411070009)');
+if (!defined('APP_OBJECT')) define('APP_OBJECT', 'Matcha Kocok Cidahu, Kab. Sukabumi');
 
-    if (strpos($reqUri, '/spk_matchakocok') === 0 || strpos($scriptName, '/spk_matchakocok') === 0) {
-        define('BASE_URL', '/spk_matchakocok');
+// Deteksi BASE_URL secara dinamis (mendukung Apache XAMPP, Shared Hosting, maupun Cloud)
+if (!defined('BASE_URL')) {
+    $envBaseUrl = getenv('APP_BASE_URL');
+    if ($envBaseUrl !== false) {
+        define('BASE_URL', rtrim($envBaseUrl, '/'));
     } else {
-        $base = ($scriptDir === '/' || $scriptDir === '\\' || $scriptDir === '.') ? '' : rtrim(str_replace('\\', '/', $scriptDir), '/');
-        define('BASE_URL', $base);
+        $reqUri = $_SERVER['REQUEST_URI'] ?? '';
+        $scriptName = str_replace('\\', '/', $_SERVER['SCRIPT_NAME'] ?? '');
+        $scriptDir = dirname($scriptName);
+
+        if (strpos($reqUri, '/spk_matchakocok') === 0 || strpos($scriptName, '/spk_matchakocok') === 0) {
+            define('BASE_URL', '/spk_matchakocok');
+        } else {
+            $base = ($scriptDir === '/' || $scriptDir === '\\' || $scriptDir === '.') ? '' : rtrim(str_replace('\\', '/', $scriptDir), '/');
+            define('BASE_URL', $base);
+        }
     }
 }
 
-// Pengaturan Database
-define('DB_DRIVER', 'mysql'); // 'mysql' atau 'sqlite'
-define('DB_HOST', '127.0.0.1');
-define('DB_PORT', '3306');
-define('DB_NAME', 'spk_matchakocok');
-define('DB_USER', 'root');
-define('DB_PASS', '');
+// Pengaturan Database (Mendukung Environment Variables Cloud, config.local.php, & XAMPP Lokal)
+if (!defined('DB_DRIVER')) {
+    define('DB_DRIVER', getenv('DB_DRIVER') ?: 'mysql'); // 'mysql' atau 'sqlite'
+}
+if (!defined('DB_HOST')) {
+    define('DB_HOST', getenv('DB_HOST') ?: (getenv('MYSQLHOST') ?: '127.0.0.1'));
+}
+if (!defined('DB_PORT')) {
+    define('DB_PORT', getenv('DB_PORT') ?: (getenv('MYSQLPORT') ?: '3306'));
+}
+if (!defined('DB_NAME')) {
+    define('DB_NAME', getenv('DB_NAME') ?: (getenv('MYSQLDATABASE') ?: 'spk_matchakocok'));
+}
+if (!defined('DB_USER')) {
+    define('DB_USER', getenv('DB_USER') ?: (getenv('MYSQLUSER') ?: 'root'));
+}
+if (!defined('DB_PASS')) {
+    $envPass = getenv('DB_PASS');
+    if ($envPass === false) $envPass = getenv('MYSQLPASSWORD');
+    define('DB_PASS', $envPass !== false ? $envPass : '');
+}
 
-// Path SQLite fallback jika MySQL tidak aktif
-define('SQLITE_FILE', __DIR__ . '/../../database/spk_matchakocok.sqlite');
+// Path SQLite fallback jika MySQL tidak aktif atau DB_DRIVER='sqlite'
+if (!defined('SQLITE_FILE')) {
+    define('SQLITE_FILE', getenv('SQLITE_FILE') ?: (__DIR__ . '/../../database/spk_matchakocok.sqlite'));
+}
 
 function csrf_token() {
     return $_SESSION['csrf_token'] ?? '';

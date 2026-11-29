@@ -1,6 +1,10 @@
+# Konfigurasi kredensial lokal/hosting (jangan di-commit ke publik)
+app/config/config.local.php
+
 # PHP Session files
 sessions/*
 !sessions/.gitkeep
+!sessions/.htaccess
 
 # Operating System files
 Thumbs.db
