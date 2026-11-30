@@ -48,8 +48,17 @@ class ImporterService {
             'harga' => array_search('harga_satuan', $header) !== false ? array_search('harga_satuan', $header) : (array_search('harga', $header) !== false ? array_search('harga', $header) : 4),
         ];
 
-        // Cache produk untuk pencocokan cepat
-        $stmtP = $this->db->query("SELECT id, nama_produk, harga, hpp_manual FROM products");
+        // Cache produk untuk pencocokan cepat (beserta HPP kalkulasi resep)
+        $stmtP = $this->db->query("
+            SELECT p.product_id as id, p.product_name as nama_produk, p.price as harga, p.hpp_manual,
+                   COALESCE((
+                       SELECT SUM(r.quantity * rm.price_per_unit)
+                       FROM recipes r
+                       JOIN raw_materials rm ON r.material_id = rm.material_id
+                       WHERE r.product_id = p.product_id
+                   ), p.hpp_manual, 0) as hpp_calculated
+            FROM products p
+        ");
         $productsById = [];
         $productsByName = [];
         while ($p = $stmtP->fetch()) {
@@ -62,10 +71,9 @@ class ImporterService {
         $importedDetails = 0;
         $skippedRows = 0;
         $errors = [];
-        $existingInvoices = [];
 
         // Ambil invoice yang sudah ada di database untuk validasi duplikasi (FR-2.6)
-        $invRows = $this->db->query("SELECT id, invoice_no FROM transactions")->fetchAll();
+        $invRows = $this->db->query("SELECT transaction_id as id, transaction_code as invoice_no FROM transactions")->fetchAll();
         $invoiceMap = [];
         foreach ($invRows as $r) {
             $invoiceMap[$r['invoice_no']] = (int)$r['id'];
@@ -74,9 +82,19 @@ class ImporterService {
         $this->db->beginTransaction();
 
         try {
-            $stmtInsertTrx = $this->db->prepare("INSERT INTO transactions (invoice_no, tanggal, total_amount, bayar, kembali, tipe_bayar) VALUES (?, ?, ?, ?, 0, 'Tunai')");
-            $stmtInsertDet = $this->db->prepare("INSERT INTO transaction_details (transaction_id, product_id, qty, harga_satuan, subtotal, hpp_satuan) VALUES (?, ?, ?, ?, ?, ?)");
-            $stmtUpdateTrx = $this->db->prepare("UPDATE transactions SET total_amount = total_amount + ?, bayar = bayar + ? WHERE id = ?");
+            $stmtInsertTrx = $this->db->prepare("
+                INSERT INTO transactions (transaction_code, user_id, payment_method, subtotal, total, payment_amount, change_amount, transaction_date)
+                VALUES (?, 1, 'cash', ?, ?, ?, 0, ?)
+            ");
+            $stmtInsertDet = $this->db->prepare("
+                INSERT INTO transaction_details (transaction_id, product_id, product_name, quantity, price, subtotal, production_cost)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+            ");
+            $stmtUpdateTrx = $this->db->prepare("
+                UPDATE transactions
+                SET subtotal = subtotal + ?, total = total + ?, payment_amount = payment_amount + ?
+                WHERE transaction_id = ?
+            ");
 
             while (($data = fgetcsv($handle, 1000, ",")) !== false) {
                 $rowNum++;
@@ -122,23 +140,24 @@ class ImporterService {
                 }
 
                 $prodId = (int)$matchedProduct['id'];
+                $prodName = $matchedProduct['nama_produk'];
                 $hargaSatuan = ($rawHarga !== null && $rawHarga > 0) ? $rawHarga : (float)$matchedProduct['harga'];
                 $subtotal = $hargaSatuan * $qty;
-                $hppSatuan = (float)($matchedProduct['hpp_manual'] ?? 0);
+                $hppSatuan = (float)($matchedProduct['hpp_calculated'] ?? $matchedProduct['hpp_manual'] ?? 0);
 
                 // Buat atau hubungkan ke transaksi
                 if (!isset($invoiceMap[$invoiceNo])) {
-                    $stmtInsertTrx->execute([$invoiceNo, $tanggal, $subtotal, $subtotal]);
+                    $stmtInsertTrx->execute([$invoiceNo, $subtotal, $subtotal, $subtotal, $tanggal . ' 12:00:00']);
                     $trxId = (int)$this->db->lastInsertId();
                     $invoiceMap[$invoiceNo] = $trxId;
                     $importedTrx++;
                 } else {
                     $trxId = $invoiceMap[$invoiceNo];
-                    $stmtUpdateTrx->execute([$subtotal, $subtotal, $trxId]);
+                    $stmtUpdateTrx->execute([$subtotal, $subtotal, $subtotal, $trxId]);
                 }
 
                 // Masukkan detail
-                $stmtInsertDet->execute([$trxId, $prodId, $qty, $hargaSatuan, $subtotal, $hppSatuan]);
+                $stmtInsertDet->execute([$trxId, $prodId, $prodName, $qty, $hargaSatuan, $subtotal, $hppSatuan * $qty]);
                 $importedDetails++;
             }
 

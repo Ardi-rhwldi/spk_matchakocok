@@ -24,8 +24,11 @@ class ElectreController {
      * Dapat mengoreksi nilai manual dengan catatan alasan (FR-5.1, FR-5.2)
      */
     public function index() {
+        $maxDbDate = $this->db->query("SELECT DATE(MAX(transaction_date)) FROM transactions")->fetchColumn();
+        $defaultEnd = ($maxDbDate && $maxDbDate > '2026-07-09') ? $maxDbDate : '2026-07-09';
+
         $startDate = $_SESSION['analysis_period_start'] ?? '2026-02-10';
-        $endDate   = $_SESSION['analysis_period_end'] ?? '2026-07-09';
+        $endDate   = $_SESSION['analysis_period_end'] ?? $defaultEnd;
 
         // Susun matriks keputusan dari data (FR-5.1)
         $matrixData = $this->calculator->buildDecisionMatrix($startDate, $endDate);
@@ -57,8 +60,11 @@ class ElectreController {
      * Jalankan proses perhitungan ELECTRE lengkap dan simpan ke database (FR-5.3, FR-5.4, FR-5.5)
      */
     public function process() {
+        $maxDbDate = $this->db->query("SELECT DATE(MAX(transaction_date)) FROM transactions")->fetchColumn();
+        $defaultEnd = ($maxDbDate && $maxDbDate > '2026-07-09') ? $maxDbDate : '2026-07-09';
+
         $startDate = $_POST['start_date'] ?? ($_SESSION['analysis_period_start'] ?? '2026-02-10');
-        $endDate   = $_POST['end_date'] ?? ($_SESSION['analysis_period_end'] ?? '2026-07-09');
+        $endDate   = $_POST['end_date'] ?? ($_SESSION['analysis_period_end'] ?? $defaultEnd);
         $namaAnalisis = trim($_POST['nama_analisis'] ?? 'Analisis Pemilihan Paket Bundling ' . date('d/m/Y H:i'));
         $catatanAnalisis = trim($_POST['catatan_analisis'] ?? '');
 

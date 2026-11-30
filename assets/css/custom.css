@@ -1281,9 +1281,10 @@ table tr:hover td, .table-custom tr:hover td {
    ========================================================================== */
 @media print {
     .app-sidebar, .app-navbar, .no-print, .btn, .card-header button { display: none !important; }
-    body, .app-main { background: #fff; }
-    .app-main { margin-left: 0; }
-    .page-container { padding: 0; }
-    .card, .card-matcha { border: none; box-shadow: none; }
+    body, .app-main, .app-wrapper { display: block !important; background: #fff !important; height: auto !important; overflow: visible !important; }
+    .app-main { margin-left: 0 !important; width: 100% !important; }
+    .page-container { padding: 0 !important; }
+    .table-responsive { overflow: visible !important; }
+    .card, .card-matcha { border: none !important; box-shadow: none !important; display: block !important; }
     .print-header { display: block !important; border-bottom: 1px solid #333; padding-bottom: 8px; margin-bottom: 16px; }
 }

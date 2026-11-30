@@ -35,9 +35,9 @@ require_once __DIR__ . '/../layouts/navbar.php';
         <a href="<?= BASE_URL ?>/?action=export_excel&run_id=<?= $run['id'] ?>" class="btn btn-success">
             <i class="bi bi-file-earmark-spreadsheet-fill me-1"></i> Ekspor Excel (CSV)
         </a>
-        <button onclick="window.print()" class="btn btn-matcha">
+        <a href="<?= BASE_URL ?>/?action=print_pdf&run_id=<?= $run['id'] ?>" target="_blank" class="btn btn-matcha">
             <i class="bi bi-printer-fill me-1"></i> Cetak Laporan (PDF)
-        </button>
+        </a>
     </div>
 </div>
 

@@ -51,6 +51,10 @@ class ReportController {
         $stmtRes->execute([$runId]);
         $results = $stmtRes->fetchAll();
 
+        // Total omzet dan total transaksi (agar konsisten dengan Dashboard)
+        $totalOmzet = $this->db->query("SELECT COALESCE(SUM(total),0) FROM transactions")->fetchColumn();
+        $totalTrx = $this->db->query("SELECT COUNT(*) FROM transactions")->fetchColumn();
+
         // Alternatif Peringkat 1 (Best Choice / Rekomendasi Utama)
         $topRecommendation = $results[0] ?? null;
 
@@ -77,6 +81,44 @@ class ReportController {
     }
 
     /**
+     * Halaman Cetak / Simpan PDF Khusus (Bebas Crash STATUS_IN_PAGE_ERROR di Chrome)
+     */
+    public function printPdf() {
+        $runId = (int)($_GET['run_id'] ?? 0);
+        if ($runId <= 0) {
+            $latestRun = $this->db->query("SELECT id FROM analysis_runs ORDER BY id DESC LIMIT 1")->fetch();
+            $runId = (int)($latestRun['id'] ?? 0);
+        }
+
+        $stmtRun = $this->db->prepare("
+            SELECT ar.*, u.nama as user_nama
+            FROM analysis_runs ar
+            JOIN users u ON ar.user_id = u.id
+            WHERE ar.id = ?
+        ");
+        $stmtRun->execute([$runId]);
+        $run = $stmtRun->fetch();
+
+        if (!$run) {
+            set_flash('error', 'Analisis tidak ditemukan.');
+            redirect('/?page=reports');
+        }
+
+        $stmtRes = $this->db->prepare("
+            SELECT ar.*, b.kode_paket, b.nama_paket, b.harga_normal, b.harga_promosi, b.hpp_total, b.margin_awal
+            FROM analysis_results ar
+            JOIN bundles b ON ar.bundle_id = b.id
+            WHERE ar.run_id = ?
+            ORDER BY ar.peringkat ASC
+        ");
+        $stmtRes->execute([$runId]);
+        $results = $stmtRes->fetchAll();
+        $topRecommendation = $results[0] ?? null;
+
+        require_once __DIR__ . '/../views/reports/print_pdf.php';
+    }
+
+    /**
      * Ekspor Laporan ke format Excel / CSV (FR-6.4)
      */
     public function exportExcel() {
@@ -100,6 +142,10 @@ class ReportController {
         ");
         $stmtRes->execute([$runId]);
         $results = $stmtRes->fetchAll();
+
+        // Total omzet dan total transaksi (agar konsisten dengan Dashboard)
+        $totalOmzet = $this->db->query("SELECT COALESCE(SUM(total),0) FROM transactions")->fetchColumn();
+        $totalTrx = $this->db->query("SELECT COUNT(*) FROM transactions")->fetchColumn();
 
         // Buat file CSV / TSV Excel
         $filename = "Laporan_SPK_ELECTRE_" . preg_replace('/[^a-zA-Z0-9_-]/', '_', $run['nama_analisis']) . ".csv";
@@ -165,6 +211,10 @@ class ReportController {
         ");
         $stmtRes->execute([$runId]);
         $results = $stmtRes->fetchAll();
+
+        // Total omzet dan total transaksi (agar konsisten dengan Dashboard)
+        $totalOmzet = $this->db->query("SELECT COALESCE(SUM(total),0) FROM transactions")->fetchColumn();
+        $totalTrx = $this->db->query("SELECT COUNT(*) FROM transactions")->fetchColumn();
 
         // Hitung proyeksi laba untuk setiap paket
         $simulations = [];

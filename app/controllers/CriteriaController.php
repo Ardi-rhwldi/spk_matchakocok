@@ -28,9 +28,12 @@ class CriteriaController {
             $totalWeight += (float)$c['bobot'];
         }
 
-        // Ambil default periode analisis dari session atau konfigurasi
+        // Ambil default periode analisis dari session atau tanggal maksimum database
+        $maxDbDate = $this->db->query("SELECT DATE(MAX(transaction_date)) FROM transactions")->fetchColumn();
+        $defaultEnd = ($maxDbDate && $maxDbDate > '2026-07-09') ? $maxDbDate : '2026-07-09';
+
         $startDate = $_SESSION['analysis_period_start'] ?? '2026-02-10';
-        $endDate   = $_SESSION['analysis_period_end'] ?? '2026-07-09';
+        $endDate   = $_SESSION['analysis_period_end'] ?? $defaultEnd;
 
         $isPemilik = ($_SESSION['user']['peran'] ?? '') === 'pemilik';
 

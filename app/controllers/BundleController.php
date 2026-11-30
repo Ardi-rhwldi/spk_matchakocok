@@ -42,12 +42,14 @@ class BundleController {
 
         $bundles = $this->db->query($sql)->fetchAll();
 
-        // Hitung frekuensi bersama (C2) dari transaksi riil
+        // Hitung frekuensi bersama (C2) dari seluruh transaksi riil
+        $maxDbDate = $this->db->query("SELECT DATE(MAX(transaction_date)) FROM transactions")->fetchColumn();
+        $endDateFreq = ($maxDbDate && $maxDbDate > '2026-07-09') ? $maxDbDate . ' 23:59:59' : '2026-07-09 23:59:59';
         foreach ($bundles as &$b) {
             $stmtItems = $this->db->prepare("SELECT product_id FROM bundle_items WHERE bundle_id = ?");
             $stmtItems->execute([$b['id']]);
             $pIds = $stmtItems->fetchAll(PDO::FETCH_COLUMN);
-            $b['freq'] = $this->calculator->calculateCoPurchaseFrequency($pIds, '2026-02-10 00:00:00', '2026-07-09 23:59:59');
+            $b['freq'] = $this->calculator->calculateCoPurchaseFrequency($pIds, '2026-02-10 00:00:00', $endDateFreq);
         }
         unset($b);
 
@@ -216,7 +218,10 @@ class BundleController {
 
     public function delete() {
         $id = (int)($_GET['id'] ?? 0);
+        // Hapus item penyusun di bundle_items juga supaya tidak menyisakan orphan record
+        $this->db->prepare("DELETE FROM bundle_items WHERE bundle_id = ?")->execute([$id]);
         $this->db->prepare("DELETE FROM bundles WHERE id = ?")->execute([$id]);
+        $this->db->exec("DELETE FROM bundle_items WHERE bundle_id NOT IN (SELECT id FROM bundles)");
 
         set_flash('success', "Paket kandidat berhasil dihapus.");
         redirect('/?page=bundles');
@@ -249,8 +254,10 @@ class BundleController {
         $insertedCount = 0;
         $this->db->beginTransaction();
 
-        $stmtMaxCode = $this->db->query("SELECT MAX(id) FROM bundles")->fetchColumn();
-        $nextNum = ($stmtMaxCode ?: 0) + 1;
+        // Ambil semua kode_paket yang sudah dipakai agar tidak terjadi bentrok UNIQUE kode_paket (P01, P02, dst.)
+        $existingCodes = $this->db->query("SELECT kode_paket FROM bundles")->fetchAll(PDO::FETCH_COLUMN);
+        $usedCodes = array_flip($existingCodes);
+        $nextNum = 1;
 
         $stmtBundle = $this->db->prepare("
             INSERT INTO bundles (kode_paket, nama_paket, diskon_tipe, diskon_nilai, harga_normal, harga_promosi, hpp_total, margin_awal, ikut_analisis)
@@ -264,7 +271,11 @@ class BundleController {
 
             if ($cand['is_existing']) continue;
 
-            $kodePaket = sprintf('P%02d', $nextNum++);
+            do {
+                $kodePaket = sprintf('P%02d', $nextNum++);
+            } while (isset($usedCodes[$kodePaket]));
+            $usedCodes[$kodePaket] = true;
+
             $stmtBundle->execute([
                 $kodePaket,
                 $cand['nama_paket'],
@@ -288,21 +299,24 @@ class BundleController {
     }
 
     private function checkDuplicateBundleSignature(array $sortedProdIds, int $excludeBundleId = 0): bool {
+        $this->db->exec("DELETE FROM bundle_items WHERE bundle_id NOT IN (SELECT id FROM bundles)");
         $sig = implode('-', $sortedProdIds);
         $sql = "
-            SELECT bundle_id, GROUP_CONCAT(product_id ORDER BY product_id ASC SEPARATOR '-') as signature
-            FROM bundle_items
-            WHERE bundle_id != ?
-            GROUP BY bundle_id
+            SELECT bi.bundle_id, GROUP_CONCAT(bi.product_id ORDER BY bi.product_id ASC SEPARATOR '-') as signature
+            FROM bundle_items bi
+            INNER JOIN bundles b ON bi.bundle_id = b.id
+            WHERE bi.bundle_id != ?
+            GROUP BY bi.bundle_id
         ";
         if (Database::getActiveDriver() === 'sqlite') {
             $sql = "
                 SELECT bundle_id, group_concat(product_id) as signature
                 FROM (
-                    SELECT bundle_id, product_id 
-                    FROM bundle_items 
-                    WHERE bundle_id != ?
-                    ORDER BY bundle_id, product_id ASC
+                    SELECT bi.bundle_id, bi.product_id 
+                    FROM bundle_items bi
+                    INNER JOIN bundles b ON bi.bundle_id = b.id
+                    WHERE bi.bundle_id != ?
+                    ORDER BY bi.bundle_id, bi.product_id ASC
                 )
                 GROUP BY bundle_id
             ";

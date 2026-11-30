@@ -100,18 +100,23 @@ class BundleGenerator {
     }
 
     private function getExistingBundleItemSignatures(): array {
+        // Bersihkan orphan bundle_items yang induknya di tabel bundles sudah terhapus
+        $this->db->exec("DELETE FROM bundle_items WHERE bundle_id NOT IN (SELECT id FROM bundles)");
+
         $sql = "
-            SELECT bundle_id, GROUP_CONCAT(product_id ORDER BY product_id ASC SEPARATOR '-') as signature
-            FROM bundle_items
-            GROUP BY bundle_id
+            SELECT bi.bundle_id, GROUP_CONCAT(bi.product_id ORDER BY bi.product_id ASC SEPARATOR '-') as signature
+            FROM bundle_items bi
+            INNER JOIN bundles b ON bi.bundle_id = b.id
+            GROUP BY bi.bundle_id
         ";
         if (Database::getActiveDriver() === 'sqlite') {
             $sql = "
                 SELECT bundle_id, group_concat(product_id) as signature
                 FROM (
-                    SELECT bundle_id, product_id 
-                    FROM bundle_items 
-                    ORDER BY bundle_id, product_id ASC
+                    SELECT bi.bundle_id, bi.product_id 
+                    FROM bundle_items bi
+                    INNER JOIN bundles b ON bi.bundle_id = b.id
+                    ORDER BY bi.bundle_id, bi.product_id ASC
                 )
                 GROUP BY bundle_id
             ";

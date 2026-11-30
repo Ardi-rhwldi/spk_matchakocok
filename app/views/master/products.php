@@ -97,6 +97,9 @@ require_once __DIR__ . '/../layouts/navbar.php';
                                     <i class="bi bi-gear"></i> Resep
                                 </a>
                             <?php endif; ?>
+                            <a href="<?= BASE_URL ?>/?action=delete_product&id=<?= $p['id'] ?>" class="btn btn-sm btn-outline-danger" onclick="return confirm('Yakin ingin menghapus menu/topping \'<?= htmlspecialchars(addslashes($p['nama_produk'])) ?>\'?');">
+                                <i class="bi bi-trash"></i> Hapus
+                            </a>
                         </td>
                     </tr>
 

@@ -75,6 +75,9 @@ if ($action) {
         case 'update_product':
             (new MasterController())->updateProduct();
             break;
+        case 'delete_product':
+            (new MasterController())->deleteProduct();
+            break;
         case 'store_material':
             (new MasterController())->storeMaterial();
             break;
@@ -116,6 +119,9 @@ if ($action) {
             break;
         case 'export_excel':
             (new ReportController())->exportExcel();
+            break;
+        case 'print_pdf':
+            (new ReportController())->printPdf();
             break;
         case 'store_user':
             (new UserController())->store();

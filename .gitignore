@@ -23,5 +23,6 @@ $RECYCLE.BIN/
 *.sublime-project
 *.sublime-workspace
 
-# Log files
+# Log & archive files
 *.log
+*.zip

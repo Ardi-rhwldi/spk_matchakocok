@@ -84,6 +84,33 @@ class MasterController {
         redirect('/?page=products');
     }
 
+    public function deleteProduct() {
+        $id = (int)($_GET['id'] ?? 0);
+        if ($id <= 0) {
+            set_flash('error', 'ID produk tidak valid.');
+            redirect('/?page=products');
+        }
+
+        $stmt = $this->db->prepare("SELECT product_name FROM products WHERE product_id = ?");
+        $stmt->execute([$id]);
+        $prod = $stmt->fetch();
+
+        if (!$prod) {
+            set_flash('error', 'Produk tidak ditemukan.');
+            redirect('/?page=products');
+        }
+
+        $name = $prod['product_name'];
+
+        // Hapus data terkait di resep dan item bundling agar bersih di SQLite & MySQL
+        $this->db->prepare("DELETE FROM recipes WHERE product_id = ?")->execute([$id]);
+        $this->db->prepare("DELETE FROM bundle_items WHERE product_id = ?")->execute([$id]);
+        $this->db->prepare("DELETE FROM products WHERE product_id = ?")->execute([$id]);
+
+        set_flash('success', "Menu/Topping '$name' berhasil dihapus.");
+        redirect('/?page=products');
+    }
+
     // --- BAHAN BAKU & STOK (FR-2.2) ---
     public function materials() {
         $sql = "
@@ -212,8 +239,11 @@ class MasterController {
 
     // --- RIWAYAT PENJUALAN (FR-2.8) ---
     public function transactions() {
+        $maxDbDate = $this->db->query("SELECT DATE(MAX(transaction_date)) FROM transactions")->fetchColumn();
+        $defaultEnd = ($maxDbDate && $maxDbDate > '2026-07-09') ? $maxDbDate : '2026-07-09';
+
         $startDate = $_GET['start_date'] ?? '2026-02-10';
-        $endDate = $_GET['end_date'] ?? '2026-07-09';
+        $endDate = $_GET['end_date'] ?? $defaultEnd;
         $limit = (int)($_GET['limit'] ?? 100);
 
         $fullStart = $startDate . ' 00:00:00';
@@ -251,16 +281,20 @@ class MasterController {
         $stmt->execute([$fullStart, $fullEnd, $limit]);
         $transactions = $stmt->fetchAll();
 
-        // Hitung total ringkasan
+        // Hitung total ringkasan (pisahkan SUM(t.total) dari JOIN transaction_details agar tidak terduplikasi)
         $stmtSummary = $this->db->prepare("
-            SELECT COUNT(DISTINCT t.transaction_id) as total_trx,
-                   COALESCE(SUM(td.quantity), 0) as total_cups,
-                   COALESCE(SUM(t.total), 0) as total_omzet
+            SELECT COUNT(t.transaction_id) as total_trx,
+                   COALESCE(SUM(t.total), 0) as total_omzet,
+                   COALESCE((
+                       SELECT SUM(td.quantity)
+                       FROM transaction_details td
+                       JOIN transactions t2 ON td.transaction_id = t2.transaction_id
+                       WHERE t2.transaction_date >= ? AND t2.transaction_date <= ?
+                   ), 0) as total_cups
             FROM transactions t
-            LEFT JOIN transaction_details td ON t.transaction_id = td.transaction_id
             WHERE t.transaction_date >= ? AND t.transaction_date <= ?
         ");
-        $stmtSummary->execute([$fullStart, $fullEnd]);
+        $stmtSummary->execute([$fullStart, $fullEnd, $fullStart, $fullEnd]);
         $summary = $stmtSummary->fetch();
 
         $pageTitle = 'Riwayat Penjualan Kasir - ' . APP_NAME;
